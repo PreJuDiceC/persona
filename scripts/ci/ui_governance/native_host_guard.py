@@ -720,6 +720,26 @@ def _in_spans(index, spans):
     return any(start <= index <= end for start, end in spans)
 
 
+def placement_choice(source, i):
+    """Recognize placement members, layout lookups and editor inputs, not launch options."""
+    w = source.words
+    if w[i + 1] == '.' and i + 2 < len(w):
+        return w[i + 2] in ('placed', 'placementID', 'visibility', 'order')
+    if w[i + 1] == '(':
+        end = source.ends[i + 1]
+        if 'UIPlacementVisibility' in w[end + 1:end + 4] or w[i + 2] in ('SecondaryAction', 'MessageFooterAction'):
+            return True
+        if i >= 2 and w[i - 1] == '.':
+            return re.search('placement|layout', w[i - 2], re.I) is not None
+        return w[end + 1:end + 3] in (['==', 'Pinned'], ['==', 'More'], ['!=', 'Hidden'])
+    # Swift placement editors switch on a plain String parameter.
+    if i and w[i - 1] == 'switch':
+        for j in range(i - 2, 0, -1):
+            if w[j - 1] == 'func':
+                return bool(re.search('placement|visibility', w[j], re.I))
+    return False
+
+
 def projections(path, source, *, row_host=False):
     """Keep the provenance of a display filter even when its action count stays constant."""
     w = source.words
@@ -752,8 +772,9 @@ def projections(path, source, *, row_host=False):
         if row_host and w[i:i + 3] == ['pinned', '(', 'SecondaryAction']:
             yield 'secondary placement', identity(w[i + 2:source.ends[i + 1]])
         if word in ('showDirectionBadges', 'showDirectionMark', 'showsDirectionBadge',
-                    'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'choice', 'nativeActionOrder',
+                    'shows', 'headerVisibility', 'deviceVisibility', 'messageMore', 'nativeActionOrder',
                     'pinnedDeviceEntries', 'placedChatMenuActions', 'guardConversationLayoutActions') or (
+                word == 'choice' and placement_choice(source, i)) or (
                 word in ('order', 'menu', 'visibility', 'pinned', 'more') and i >= 2 and
                 w[i - 1] in ('.', '::') and re.search('placement|layout', w[i - 2], re.I)):
             value = w[i + 2:source.ends[i + 1]] if w[i + 1] == '(' else []
@@ -762,8 +783,10 @@ def projections(path, source, *, row_host=False):
             predicate = w[i + 2:source.ends[i + 1]]
             if path == CONVERSATION and 'messageMore' in predicate:
                 predicate = list(message_filter(source, i + 1))
-            if any(re.search(r'placement|visibility|pinned|hidden|messageMore|choice|visible', t, re.I)
-                   for t in predicate + w[max(0, i - 2):i]):
+            context = w[max(0, i - 2):i] + predicate
+            if (any(re.search(r'placement|visibility|pinned|hidden|messageMore|visible', t, re.I) for t in context)
+                    or 'choice' in context and any(w[j] == 'choice' and placement_choice(source, j)
+                                                    for j in range(max(0, i - 2), source.ends[i + 1]))):
                 yield word, ''.join(predicate)
 
 

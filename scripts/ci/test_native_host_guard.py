@@ -700,6 +700,19 @@ class NativeHosts(unittest.TestCase):
         independent = 'fun menu() { val rows = placement.menu(items) } fun labels() { return rows + extra }'
         self.assertEqual(guard.compare({path: independent}, {path: independent.replace('extra', 'suffix')}), [])
 
+    def test_launch_choices_are_not_placement_sources(self):
+        path = 'apple/Persona/Views/Assistant/StarterCall.swift'
+        source = read(path)
+        self.assertIn('effort: choice.effort', source)
+        self.assertEqual(guard.compare({path: source}, {path: source.replace('effort: choice.effort', 'effort: nil', 1)}), [])
+        for expr in ('choice', 'choice(model)', 'options.filter { choice in choice.main }'):
+            self.assertEqual(guard.compare({path: f'let request = {expr}'}, {path: 'let request = nil'}), [])
+
+    def test_placement_choices_still_supply_visibility(self):
+        for expr in ('layout.choice(action)', 'placement.choice(action)', 'choice.placed(layout)',
+                     'choice.placementID', 'choice(tool) == UIPlacementVisibility.More'):
+            self.blocked(SCREEN, f'val result = {expr}', 'val result = true', 'choice')
+
     def test_composer_choices_and_visible_tools(self):
         path = ETS + 'components/ConversationComposerTools.ets'
         source = read(path)
