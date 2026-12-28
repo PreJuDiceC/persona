@@ -370,10 +370,19 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 	// launcher that is missing because they were not is not gone.
 	read := WithSettingsMemo(ctx)
 	rules, settingsKnown := c.readDiscoveredRules(read)
-	list, hostRuntime, known, partial, err := c.machineLaunchersOn(read, d.ID, "")
+	// Cleanup needs the full inventory. Hiding a launcher must not erase a start failure
+	// or make the launcher eligible for additional probes and automatic repairs.
+	hidden := c.HiddenLaunchers(read)
+	inventory, hostRuntime, known, partial, err := c.machineLaunchersOn(WithUnhidden(read, hidden...), d.ID, "")
 	if err != nil {
 		c.host.Logf("launcher health: %s: launchers: %v", d.ID, err)
 		return nil, nil
+	}
+	list := inventory
+	if len(hidden) > 0 {
+		list = slices.DeleteFunc(slices.Clone(inventory), func(l proto.Launcher) bool {
+			return l.Source != "persona" && slices.Contains(hidden, l.Name)
+		})
 	}
 	installed := installedRuntimesOn(d, list)
 	names, whileFailing, runtimes := c.HealthLaunchersOf(read, d.ID, list, known)
@@ -403,7 +412,7 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 	// list (login-shell discovery did not complete), missing launchers are not gone and keep their health records.
 	if settingsKnown && !partial {
 		listed := slices.Clone(names)
-		for _, l := range list {
+		for _, l := range inventory {
 			listed = append(listed, l.Name)
 		}
 		b := &c.health
