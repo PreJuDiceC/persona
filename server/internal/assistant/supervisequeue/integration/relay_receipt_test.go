@@ -375,7 +375,7 @@ func TestWithdrawnRelaySurvivesManagerRestart(t *testing.T) {
 			svc.Close()
 			if round == 0 {
 				hub.setFail("target", nil)
-				time.Sleep(2 * time.Minute)
+				<-time.After(2 * time.Minute)
 			}
 		}
 		if got := hub.deliveredTo("sender"); len(got) != 1 || !strings.Contains(got[0].Text, "Review the draft") {
