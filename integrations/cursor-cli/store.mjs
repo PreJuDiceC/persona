@@ -94,6 +94,11 @@ function isoTime(value) {
   return ms > 0 && Number.isFinite(time.getTime()) ? time.toISOString() : undefined
 }
 
+// Filesystem times are already milliseconds. Use a deterministic epoch for invalid dates.
+function fileTime(ms) {
+  return Number.isFinite(new Date(ms).getTime()) ? ms : 0
+}
+
 // stableIso resolves a record's real persistence time through the ordered candidates and always returns a valid ISO
 // string: the transcript file's mtime is the durable last resort (a persisted value, never the read clock), so an item
 // without any timestamp field still carries a stable ts instead of being dropped by downstream day windows.
@@ -102,7 +107,7 @@ function stableIso(candidates, fallbackMs) {
     const iso = isoTime(value)
     if (iso) return iso
   }
-  return isoTime(fallbackMs) ?? new Date(fallbackMs).toISOString()
+  return new Date(fileTime(fallbackMs)).toISOString()
 }
 
 // Cursor adds a timestamp and a user_query envelope to interactive prompts.
@@ -275,13 +280,18 @@ async function transcriptCwd(path) {
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
     const seen = new Set()
-    for (const wsMatch of text.matchAll(/Workspace Path:\s*(\/[^\s\n"'<>\\]+)/g)) {
-      const cand = wsMatch[1]
-      if (seen.has(cand)) continue
-      seen.add(cand)
-      try {
-        if ((await lstat(cand)).isDirectory()) return cand
-      } catch {}
+    for (const wsMatch of text.matchAll(/Workspace Path:\s*(\/[^\r\n"'<>\\]+)/g)) {
+      const full = wsMatch[1].trimEnd()
+      // A plain path may be followed by prose on the same line.
+      for (const cand of [full, full.split(/\s/, 1)[0]]) {
+        if (seen.has(cand)) continue
+        seen.add(cand)
+        try {
+          if ((await lstat(cand)).isDirectory()) return cand
+        } catch (err) {
+          if (!['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EACCES', 'EPERM', 'ELOOP'].includes(err.code)) throw err
+        }
+      }
     }
     for (const pathMatch of text.matchAll(/"(?:working_directory|path|file_path|target_file|target_directory)"\s*:\s*"(\/[^"]+)"/g)) {
       const cand = pathMatch[1]
@@ -335,7 +345,8 @@ export function cursorStore(root, { includeIde = false } = {}) {
       const stats = await regularFile(path)
       if (!stats || stats.size > maxTranscriptBytes) return
       const key = idPrefix + id
-      if (next.get(key)?.modified >= stats.mtimeMs) return
+      const modified = fileTime(stats.mtimeMs)
+      if (next.get(key)?.modified >= modified) return
       const cwd = meta ? meta.cwd : (await projectCwd(project) || await transcriptCwd(path) || homedir())
       const previous = catalog.get(key)
       const title = previous?.path === path && previous.fileRev === revision(stats)
@@ -343,8 +354,8 @@ export function cursorStore(root, { includeIde = false } = {}) {
       if (title === null) return
       const row = {
         session_id: key, agent: 'cursor', cwd, title, status: meta ? 'unknown' : 'idle',
-        updated_at: new Date(stats.mtimeMs).toISOString(),
-        rev: Math.round(Math.max(stats.mtimeMs, stats.ctimeMs) * 1000),
+        updated_at: new Date(modified).toISOString(),
+        rev: Math.round(Math.max(modified, fileTime(stats.ctimeMs)) * 1000),
       }
       if (!meta) {
         row.capabilities = { read: true, send: false }
@@ -353,7 +364,7 @@ export function cursorStore(root, { includeIde = false } = {}) {
       if (meta && Number.isFinite(meta.createdAtMs) && Number.isFinite(new Date(meta.createdAtMs).getTime())) {
         row.started_at = new Date(meta.createdAtMs).toISOString()
       }
-      next.set(key, { id, path, title, modified: stats.mtimeMs, fileRev: revision(stats), row })
+      next.set(key, { id, path, title, modified, fileRev: revision(stats), row })
     }
     for (const project of await directories(projects)) {
       const folder = join(projects, project, 'agent-transcripts')

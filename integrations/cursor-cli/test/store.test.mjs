@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { appendFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -414,4 +416,62 @@ test('snapshot rotates history generation beyond prompt-v3/prompt-v5 and cursorP
   const idePage = await ideStore.items({ session_id: 'cursor-cli-' + cli, limit: 10 })
   assert.notEqual(idePage.history, legacyV5, 'IDE history token must rotate past prompt-v5 after omitting blank wrapper items')
   assert.notEqual(idePage.history, cliPage.history, 'CLI and IDE projection generations must remain distinct')
+})
+
+test('Workspace Path prefers the full directory and tolerates prose after a single token', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'projects', '123', 'agent-transcripts')
+  const prefix = join(root, 'My')
+  const workspace = join(root, 'My Projects', 'app')
+  await mkdir(dir, { recursive: true })
+  await mkdir(prefix)
+  await mkdir(workspace, { recursive: true })
+  await writeFile(join(dir, cli + '.jsonl'), line('user', `Workspace Path: ${workspace}  \nnext line`) + '\n')
+  await writeFile(join(dir, editor + '.jsonl'), line('user', `Workspace Path: ${prefix} with trailing prose`) + '\n')
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  const paths = new Map(store.rows().map(row => [row.session_id, row.cwd]))
+  assert.equal(paths.get('cursor-cli-' + cli), workspace)
+  assert.equal(paths.get('cursor-cli-' + editor), prefix)
+})
+
+test('invalid transcript mtimes keep scans and timestamp-less records readable', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'projects', '123', 'agent-transcripts')
+  const path = join(dir, editor + '.jsonl')
+  await mkdir(dir, { recursive: true })
+  await writeFile(path, line('user', 'no timestamp') + '\n')
+  await writeFile(join(dir, cli + '.jsonl'), line('user', 'other session') + '\n')
+
+  // Exercise both lstat during discovery and the open file's stat during reads.
+  const { lstat, open } = fs
+  let mtimeMs
+  t.mock.method(fs, 'lstat', async file => {
+    const stats = await lstat(file)
+    if (file === path) stats.mtimeMs = mtimeMs
+    return stats
+  })
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args)
+    if (args[0] === path) file.stat = () => fs.lstat(path)
+    return file
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+  })
+  for (mtimeMs of [NaN, Infinity, -Infinity, 8.64e15 + 1, -8.64e15 - 1]) {
+    const store = cursorStore(root, { includeIde: true })
+    await store.refresh()
+    assert.equal(store.rows().length, 2)
+    const row = store.rows().find(row => row.session_id === 'cursor-cli-' + editor)
+    assert.equal(row.updated_at, new Date(0).toISOString())
+    assert.ok(Number.isFinite(row.rev))
+    assert.equal((await store.read(row.session_id)).items[0].ts, row.updated_at)
+  }
 })
